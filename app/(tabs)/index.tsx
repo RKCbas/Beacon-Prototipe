@@ -1,98 +1,149 @@
-import { Image } from 'expo-image';
-import { Platform, StyleSheet } from 'react-native';
+// HomeScreen.tsx (TypeScript)
+import React, { JSX, useEffect, useRef, useState } from "react";
+import { PermissionsAndroid, Platform, ScrollView, Text, View } from "react-native";
+import { BleManager, Device } from "react-native-ble-plx";
 
-import { HelloWave } from '@/components/hello-wave';
-import ParallaxScrollView from '@/components/parallax-scroll-view';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { Link } from 'expo-router';
+type Beacon = {
+  id: string;
+  name: string | null;
+  rssi: number | null;
+  manufacturerData: string | null;
+  lastSeen: number; // timestamp
+  distance?: number | null; // meters (estimación)
+};
 
-export default function HomeScreen() {
-  return (
-    <ParallaxScrollView
-      headerBackgroundColor={{ light: '#A1CEDC', dark: '#1D3D47' }}
-      headerImage={
-        <Image
-          source={require('@/assets/images/partial-react-logo.png')}
-          style={styles.reactLogo}
-        />
-      }>
-      <ThemedView style={styles.titleContainer}>
-        <ThemedText type="title">Welcome!</ThemedText>
-        <HelloWave />
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <ThemedText type="subtitle">Step 1: Try it</ThemedText>
-        <ThemedText>
-          Edit <ThemedText type="defaultSemiBold">app/(tabs)/index.tsx</ThemedText> to see changes.
-          Press{' '}
-          <ThemedText type="defaultSemiBold">
-            {Platform.select({
-              ios: 'cmd + d',
-              android: 'cmd + m',
-              web: 'F12',
-            })}
-          </ThemedText>{' '}
-          to open developer tools.
-        </ThemedText>
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <Link href="/modal">
-          <Link.Trigger>
-            <ThemedText type="subtitle">Step 2: Explore</ThemedText>
-          </Link.Trigger>
-          <Link.Preview />
-          <Link.Menu>
-            <Link.MenuAction title="Action" icon="cube" onPress={() => alert('Action pressed')} />
-            <Link.MenuAction
-              title="Share"
-              icon="square.and.arrow.up"
-              onPress={() => alert('Share pressed')}
-            />
-            <Link.Menu title="More" icon="ellipsis">
-              <Link.MenuAction
-                title="Delete"
-                icon="trash"
-                destructive
-                onPress={() => alert('Delete pressed')}
-              />
-            </Link.Menu>
-          </Link.Menu>
-        </Link>
-
-        <ThemedText>
-          {`Tap the Explore tab to learn more about what's included in this starter app.`}
-        </ThemedText>
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <ThemedText type="subtitle">Step 3: Get a fresh start</ThemedText>
-        <ThemedText>
-          {`When you're ready, run `}
-          <ThemedText type="defaultSemiBold">npm run reset-project</ThemedText> to get a fresh{' '}
-          <ThemedText type="defaultSemiBold">app</ThemedText> directory. This will move the current{' '}
-          <ThemedText type="defaultSemiBold">app</ThemedText> to{' '}
-          <ThemedText type="defaultSemiBold">app-example</ThemedText>.
-        </ThemedText>
-      </ThemedView>
-    </ParallaxScrollView>
-  );
+function rssiToDistance(rssi: number | null, txPower = -59) {
+  // Estimación simple; txPower por defecto -59 (común en iBeacon)
+  if (rssi === null || rssi === undefined) return null;
+  const ratio = rssi / txPower;
+  if (ratio < 1) {
+    return Math.pow(ratio, 10);
+  } else {
+    return (0.89976) * Math.pow(ratio, 7.7095) + 0.111;
+  }
 }
 
-const styles = StyleSheet.create({
-  titleContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  stepContainer: {
-    gap: 8,
-    marginBottom: 8,
-  },
-  reactLogo: {
-    height: 178,
-    width: 290,
-    bottom: 0,
-    left: 0,
-    position: 'absolute',
-  },
-});
+export default function HomeScreen(): JSX.Element {
+  const [beacons, setBeacons] = useState<Beacon[]>([]);
+  // usar useRef para que BleManager se mantenga entre renders
+  const managerRef = useRef<BleManager | null>(null);
+
+  useEffect(() => {
+    managerRef.current = new BleManager();
+
+    (async () => {
+      // permisos solo en Android
+      if (Platform.OS === "android") {
+        await PermissionsAndroid.requestMultiple([
+          PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
+          PermissionsAndroid.PERMISSIONS.BLUETOOTH_SCAN,
+          PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT,
+        ]);
+      }
+
+      startScan();
+    })();
+
+    return () => {
+      // cleanup
+      try {
+        managerRef.current?.stopDeviceScan();
+        managerRef.current?.destroy();
+      } catch (e) {
+        // noop
+      }
+      managerRef.current = null;
+    };
+     
+  }, []);
+
+  function startScan() {
+    const manager = managerRef.current;
+    if (!manager) return;
+
+    console.log("🔍 Iniciando escaneo...");
+
+    manager.startDeviceScan(null, { scanMode: 2 }, (error, device) => {
+      if (error) {
+        console.log("Scan error:", error);
+        return;
+      }
+
+      if (!device) return;
+
+      // Solo procesar si tiene manufacturerData (iBeacon/eddystone) o si quieres todos los dispositivos quita esta condición
+      const mData = (device as Device).manufacturerData ?? null;
+
+      // crea el objeto beacon
+      const newBeacon: Beacon = {
+        id: device.id,
+        name: device.name ?? null,
+        rssi: device.rssi ?? null,
+        manufacturerData: mData,
+        lastSeen: Date.now(),
+        distance: rssiToDistance(device.rssi ?? null),
+      };
+
+      // actualizar estado: si existe actualiza (RSSI, lastSeen), si no agrega
+      setBeacons((prev) => {
+        // buscar por id
+        const idx = prev.findIndex((b) => b.id === newBeacon.id);
+        if (idx === -1) {
+          // nuevo
+          return [newBeacon, ...prev];
+        } else {
+          // actualizar existente
+          const updated = [...prev];
+          updated[idx] = {
+            ...updated[idx],
+            name: newBeacon.name ?? updated[idx].name,
+            rssi: newBeacon.rssi,
+            manufacturerData: newBeacon.manufacturerData ?? updated[idx].manufacturerData,
+            lastSeen: newBeacon.lastSeen,
+            distance: newBeacon.distance,
+          };
+          // opcional: mover al inicio para mostrar los más recientes primero
+          const [item] = updated.splice(idx, 1);
+          updated.unshift(item);
+          return updated;
+        }
+      });
+    });
+  }
+
+  return (
+    <View style={{ flex: 1, padding: 16 }}>
+      <Text style={{ fontSize: 20, fontWeight: "700", marginBottom: 12 }}>
+        Beacons detectados
+      </Text>
+
+      <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
+        {beacons.length === 0 && <Text style={{ color: "gray" }}>Buscando...</Text>}
+
+        {beacons.map((b) => (
+          <View
+            key={b.id}
+            style={{
+              padding: 12,
+              marginBottom: 10,
+              backgroundColor: "#f3f4f6",
+              borderRadius: 8,
+            }}
+          >
+            <Text style={{ fontWeight: "600" }}>ID: {b.id}</Text>
+            <Text>Nombre: {b.name ?? "N/A"}</Text>
+            <Text>RSSI: {b.rssi ?? "N/A"}</Text>
+            <Text>Manufacturer (base64): {b.manufacturerData ?? "N/A"}</Text>
+            <Text>
+              Distancia aproximada:{" "}
+              {b.distance === null || b.distance === undefined ? "N/A" : b.distance.toFixed(2) + " m"}
+            </Text>
+            <Text style={{ color: "gray", fontSize: 12 }}>
+              Última vez: {new Date(b.lastSeen).toLocaleTimeString()}
+            </Text>
+          </View>
+        ))}
+      </ScrollView>
+    </View>
+  );
+}
